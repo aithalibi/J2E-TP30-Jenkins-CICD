@@ -1,0 +1,64 @@
+// Declarative pipeline for the Spring Boot POS application.
+// Stages: Git Clone -> Build (Maven + tests) -> Docker image -> Run container.
+pipeline {
+    agent any
+
+    tools {
+        // Must match the Maven installation declared in Manage Jenkins -> Tools
+        maven 'maven'
+    }
+
+    environment {
+        IMAGE_NAME = 'zaka47/pos'
+        CONTAINER_NAME = 'test-pos'
+        HOST_PORT = '8585'
+        APP_PORT = '8282'
+    }
+
+    stages {
+        stage('Git Clone') {
+            steps {
+                echo 'Fetching the GitHub repository...'
+                // Using the git step registers the SCM source, which the GitHub
+                // webhook needs in order to trigger a new build on push.
+                git branch: 'main', url: 'https://github.com/zAK4-7/J2E-TP30-Jenkins-CICD.git'
+            }
+        }
+
+        stage('Build') {
+            steps {
+                echo 'Running mvn clean install (compilation + unit tests)...'
+                sh 'mvn clean install -B'
+            }
+            post {
+                success {
+                    junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+                }
+            }
+        }
+
+        stage('Create Docker Image') {
+            steps {
+                echo 'Building the Docker image...'
+                sh 'docker build -t ${IMAGE_NAME} .'
+            }
+        }
+
+        stage('Run') {
+            steps {
+                echo 'Starting the container on port 8585...'
+                // Remove a previous container first, otherwise docker run fails
+                sh 'docker rm -f $CONTAINER_NAME || true'
+                sh 'docker run --name ${CONTAINER_NAME} -d -p ${HOST_PORT}:${APP_PORT} ${IMAGE_NAME}'
+                // Smoke test: the app publishes on the Docker host, not inside this container
+                sh 'for i in $(seq 1 40); do if curl -sf http://host.docker.internal:${HOST_PORT}/info; then exit 0; fi; sleep 3; done; echo "application did not start"; exit 1'
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker ps -a --filter name=${CONTAINER_NAME}'
+        }
+    }
+}
